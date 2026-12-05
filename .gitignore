@@ -1,0 +1,9 @@
+# 虛擬環境（太大，別人可以用 requirements.txt 自己安裝）
+.venv/
+
+# API 金鑰（絕對不能上傳！）
+.streamlit/
+
+# Python 自動產生的暫存檔
+__pycache__/
+*.pyc
