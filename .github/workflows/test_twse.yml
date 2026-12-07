@@ -1,0 +1,15 @@
+name: 測試證交所連線
+
+on:
+  workflow_dispatch:  # 在 GitHub 網頁上手動按按鈕執行
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - run: python scripts/test_twse.py
