@@ -26,14 +26,14 @@ with col2:
     with st.container(border=True):
         st.subheader("🔥 類股資金動向")
         st.markdown(
-            "- 各類股成交金額占比\n"
             "- 類股熱力圖：資金流入／流出\n"
-            "- 成交金額占比走勢"
+            "- 三大法人類股買賣超\n"
+            "- 類股內個股資金流向"
         )
         st.page_link("views/sector.py", label="前往類股資金動向", icon="➡️")
 
 st.divider()
 st.markdown(
     "**資料來源**：Yahoo Finance（股價）、FinMind（股票清單、三大法人、月營收、財報）、"
-    "臺灣證券交易所（類股成交量值）"
+    "臺灣證券交易所（類股成交量值、個股收盤行情、三大法人買賣超）"
 )

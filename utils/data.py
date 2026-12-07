@@ -303,7 +303,7 @@ def load_stock_history(dates):
     """依照類股資料已經找到的交易日，抓同樣日期的個股收盤行情"""
     today = pd.Timestamp.now(tz="Asia/Taipei").normalize().tz_localize(None)
     frames = []
-    for day in sorted(dates):
+    for day in sorted(pd.to_datetime(dates)):  # 統一轉成 Timestamp，才能用 strftime
         fetch = _fetch_stocks_today if day == today else _fetch_stocks_past
         df = fetch(day.strftime("%Y%m%d"))
         if df is not None:
@@ -340,11 +340,96 @@ def compute_stock_flow(stock_hist, industry_map, sector_names):
     flow["量能變化(%)"] = (flow["成交金額"] / flow["平均成交金額"] - 1) * 100
     prev_close = flow["收盤價"] - flow["漲跌"]
     flow["漲跌幅(%)"] = flow["漲跌"] / prev_close * 100
-    flow = flow.reset_index()
+    flow = attach_sector(flow.reset_index(), industry_map, sector_names)
+    return flow.dropna(subset=["平均成交金額", "成交金額"])
 
-    # 對應到類股：產業名稱統一後，再換回類股頁使用的顯示名稱
+
+def attach_sector(df, industry_map, sector_names):
+    """幫每支股票標上所屬類股：產業名稱統一後，再換回類股頁使用的顯示名稱"""
     display = {normalize_industry(s): s for s in sector_names}
     mapping = industry_map[industry_map["產業"].isin(display)].drop_duplicates("代號")
-    flow = flow.merge(mapping, on="代號", how="inner")
-    flow["類股"] = flow["產業"].map(display)
-    return flow.dropna(subset=["平均成交金額", "成交金額"])
+    df = df.merge(mapping, on="代號", how="inner")
+    df["類股"] = df["產業"].map(display)
+    return df
+
+
+# ===== 三大法人類股買賣超（資料來源：臺灣證券交易所 三大法人買賣超日報）=====
+TWSE_INST_URL = "https://www.twse.com.tw/rwd/zh/fund/T86"
+
+# 證交所的欄位名稱 → 合併成三大法人（外資包含外資自營商）
+INST_COLUMNS = {
+    "外資": ["外陸資買賣超股數(不含外資自營商)", "外資自營商買賣超股數"],
+    "投信": ["投信買賣超股數"],
+    "自營商": ["自營商買賣超股數"],
+}
+
+
+def _fetch_inst_raw(date_str):
+    """向證交所抓某一天所有上市股票的三大法人買賣超（單位：股）；尚未公布或非交易日回傳 None"""
+    time.sleep(1)  # 對證交所客氣一點
+    resp = requests.get(
+        TWSE_INST_URL,
+        params={"date": date_str, "selectType": "ALLBUT0999", "response": "json"},
+        headers={"User-Agent": "Mozilla/5.0"},
+        timeout=30,
+    )
+    data = resp.json()
+    if data.get("stat") != "OK" or not data.get("data"):
+        return None
+
+    df = pd.DataFrame(data["data"], columns=data["fields"])
+    out = pd.DataFrame({"代號": df["證券代號"].str.strip()})
+    for group, cols in INST_COLUMNS.items():
+        found = [c for c in cols if c in df.columns]
+        if not found:
+            raise ValueError(f"證交所法人資料找不到「{cols[0]}」欄位，格式可能已改變")
+        total = 0
+        for c in found:
+            total = total + pd.to_numeric(df[c].str.replace(",", ""), errors="coerce").fillna(0)
+        out[group] = total
+    out["date"] = pd.to_datetime(date_str)
+    return out
+
+
+@st.cache_data(ttl=7 * 86400)
+def _fetch_inst_past(date_str):
+    return _fetch_inst_raw(date_str)
+
+
+@st.cache_data(ttl=1800)  # 法人資料約下午 3 點後才陸續公布，30 分鐘後再試
+def _fetch_inst_today(date_str):
+    return _fetch_inst_raw(date_str)
+
+
+def load_inst_history(dates):
+    """抓指定交易日的三大法人個股買賣超"""
+    today = pd.Timestamp.now(tz="Asia/Taipei").normalize().tz_localize(None)
+    frames = []
+    for day in sorted(pd.to_datetime(dates)):  # 統一轉成 Timestamp，才能用 strftime
+        fetch = _fetch_inst_today if day == today else _fetch_inst_past
+        df = fetch(day.strftime("%Y%m%d"))
+        if df is not None:
+            frames.append(df)
+    if not frames:
+        return None
+    return pd.concat(frames, ignore_index=True)
+
+
+def compute_inst_by_stock(inst_hist, stock_hist, industry_map, sector_names):
+    """把法人買賣超股數 × 當天收盤價，估算成金額（億），並標上類股"""
+    merged = inst_hist.merge(
+        stock_hist[["代號", "date", "收盤價"]], on=["代號", "date"], how="inner"
+    )
+    for group in INST_COLUMNS:
+        merged[group] = merged[group] * merged["收盤價"] / 1e8  # 股數 × 價格 → 億元
+    merged["合計"] = merged[list(INST_COLUMNS)].sum(axis=1)
+    return attach_sector(merged, industry_map, sector_names)
+
+
+def summarize_inst_by_sector(inst_stocks, latest_only):
+    """依類股加總法人買賣超：只看最新一天，或整段期間累計"""
+    data = inst_stocks
+    if latest_only:
+        data = inst_stocks[inst_stocks["date"] == inst_stocks["date"].max()]
+    cols = list(INST_COLUMNS) + ["合計"]
+    return data.groupby("類股")[cols].sum().reset_index()

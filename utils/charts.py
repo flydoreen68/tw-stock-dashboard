@@ -224,3 +224,28 @@ def stock_flow_bar(stocks, top_n=10):
         xaxis_title="成交金額增減（億，和前幾日平均相比）",
     )
     return fig
+
+
+def sector_institutional_chart(summary):
+    """三大法人類股買賣超（估算，億元）"""
+    data = summary.sort_values("合計")
+    fig = go.Figure()
+    for col, color in INST_COLORS.items():
+        fig.add_trace(
+            go.Bar(x=data[col], y=data["類股"], name=col, orientation="h", marker_color=color)
+        )
+    fig.add_trace(
+        go.Scatter(
+            x=data["合計"], y=data["類股"], name="合計", mode="markers",
+            marker=dict(symbol="diamond", size=9, color="#333333", line=dict(color="white", width=1)),
+        )
+    )
+    fig.update_layout(
+        barmode="relative",
+        height=max(450, 22 * len(data)),
+        hovermode="y unified",
+        legend=dict(orientation="h", y=1.04, x=0),
+        margin=dict(l=10, r=10, t=40, b=10),
+        xaxis_title="買賣超金額（億元，估算）",
+    )
+    return fig
