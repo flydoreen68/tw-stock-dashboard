@@ -1,4 +1,5 @@
 """圖表：所有 Plotly 圖表都在這裡產生，頁面只負責排版"""
+import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
@@ -171,4 +172,55 @@ def sector_share_trend(share_trend, sectors):
         yaxis_title="成交金額占比（%）",
     )
     fig.update_xaxes(type="category")
+    return fig
+
+
+def stock_treemap(stocks, max_items=40):
+    """類股內個股熱力圖：方塊大小＝成交金額，顏色＝和前幾日平均相比的量能變化"""
+    data = stocks.sort_values("成交金額", ascending=False).head(max_items).copy()
+    data["標籤"] = data["代號"] + " " + data["名稱"]
+    data["顏色"] = data["量能變化(%)"].clip(-100, 100)  # 爆量的股票不要讓顏色比例失真
+    fig = px.treemap(
+        data,
+        path=["標籤"],
+        values="成交金額(億)",
+        color="顏色",
+        color_continuous_scale=FLOW_SCALE,
+        range_color=[-100, 100],
+        custom_data=["量能變化(%)", "資金增減(億)", "漲跌幅(%)"],
+    )
+    fig.update_traces(
+        texttemplate="%{label}<br>%{value:,.1f} 億",
+        hovertemplate=(
+            "<b>%{label}</b><br>成交金額：%{value:,.1f} 億"
+            "<br>量能變化：%{customdata[0]:+.0f}%"
+            "<br>資金增減：%{customdata[1]:+,.1f} 億"
+            "<br>漲跌幅：%{customdata[2]:+.2f}%<extra></extra>"
+        ),
+    )
+    fig.update_layout(
+        height=480,
+        margin=dict(l=10, r=10, t=10, b=10),
+        coloraxis_colorbar=dict(title="量能變化<br>（%）"),
+    )
+    return fig
+
+
+def stock_flow_bar(stocks, top_n=10):
+    """類股內資金增加、減少最多的個股"""
+    ranked = stocks.sort_values("資金增減(億)")
+    data = pd.concat([ranked.head(top_n), ranked.tail(top_n)]).drop_duplicates("代號")
+    labels = data["代號"] + " " + data["名稱"]
+    fig = go.Figure(
+        go.Bar(
+            x=data["資金增減(億)"], y=labels, orientation="h",
+            marker_color=[UP_COLOR if v >= 0 else DOWN_COLOR for v in data["資金增減(億)"]],
+            text=data["資金增減(億)"].map(lambda v: f"{v:+,.1f}"), textposition="outside",
+        )
+    )
+    fig.update_layout(
+        height=max(380, 24 * len(data)),
+        margin=dict(l=10, r=40, t=20, b=10),
+        xaxis_title="成交金額增減（億，和前幾日平均相比）",
+    )
     return fig

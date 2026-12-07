@@ -1,8 +1,20 @@
 """類股資金動向頁：上市各類股的成交金額占比與資金流入／流出"""
 import streamlit as st
 
-from utils.charts import sector_flow_bar, sector_share_trend, sector_treemap
-from utils.data import compute_sector_flow, load_sector_history
+from utils.charts import (
+    sector_flow_bar,
+    sector_share_trend,
+    sector_treemap,
+    stock_flow_bar,
+    stock_treemap,
+)
+from utils.data import (
+    compute_sector_flow,
+    compute_stock_flow,
+    load_sector_history,
+    load_stock_history,
+    load_twse_industry_map,
+)
 
 st.title("🔥 類股資金動向")
 st.caption("資料來源：臺灣證券交易所（目前僅含上市類股）。僅供學習與資料分析參考，不構成任何投資建議。")
@@ -84,5 +96,57 @@ with st.expander("查看各類股明細"):
     table = flow[["類股", "族群", "成交金額(億)", "占比", "平均占比", "占比變化", "漲跌點數"]]
     st.dataframe(
         table.sort_values("占比變化", ascending=False).round(2),
+        hide_index=True,
+    )
+
+# ===== 類股內個股資金流向 =====
+st.divider()
+st.subheader("🔍 類股內個股資金流向")
+st.caption("選一個類股，看資金集中在哪些個股。顏色＝成交金額和前幾日平均相比的增減（紅：增加、綠：減少）。")
+
+sector_options = flow.sort_values("占比變化", ascending=False)["類股"].tolist()
+chosen = st.selectbox("選擇類股（依資金流入排序）", sector_options, index=0)
+
+with st.spinner("正在向證交所取得個股收盤行情，第一次載入約需數十秒⋯"):
+    try:
+        stock_hist = load_stock_history(hist["date"].unique())
+        industry_map = load_twse_industry_map()
+    except Exception as e:
+        st.error("無法取得個股資料，請稍後再試。")
+        st.caption(f"錯誤訊息：{e}")
+        st.stop()
+
+if stock_hist is None or industry_map is None or stock_hist["date"].nunique() < 2:
+    st.warning("暫時取不到個股資料，請稍後再試。")
+    st.stop()
+
+stocks = compute_stock_flow(stock_hist, industry_map, flow["類股"].tolist())
+sector_stocks = stocks[stocks["類股"] == chosen]
+
+if sector_stocks.empty:
+    st.info(f"找不到「{chosen}」類股的個股資料。")
+    st.stop()
+
+s1, s2, s3 = st.columns(3)
+s1.metric("類股內股票數", f"{len(sector_stocks)} 檔")
+s2.metric("成交金額合計", f"{sector_stocks['成交金額(億)'].sum():,.0f} 億")
+s3.metric(
+    "和前幾日平均相比",
+    f"{sector_stocks['資金增減(億)'].sum():+,.1f} 億",
+    delta_color="off",
+)
+
+col_c, col_d = st.columns([3, 2])
+with col_c:
+    st.markdown("**個股熱力圖**（成交金額前 40 名）")
+    st.plotly_chart(stock_treemap(sector_stocks))
+with col_d:
+    st.markdown("**資金增加／減少最多的個股**")
+    st.plotly_chart(stock_flow_bar(sector_stocks))
+
+with st.expander(f"查看「{chosen}」全部個股明細"):
+    cols = ["代號", "名稱", "收盤價", "漲跌幅(%)", "成交金額(億)", "資金增減(億)", "量能變化(%)"]
+    st.dataframe(
+        sector_stocks[cols].sort_values("成交金額(億)", ascending=False).round(2),
         hide_index=True,
     )
