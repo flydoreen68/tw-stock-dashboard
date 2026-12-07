@@ -48,7 +48,7 @@ with st.expander("📖 怎麼看這一頁？"):
 # ===== 1. 類股成交資料 =====
 with st.spinner("正在向證交所取得類股資料，第一次載入約需數十秒⋯"):
     try:
-        hist = load_sector_history(n_days)
+        hist, source = load_sector_history(n_days)
     except Exception as e:
         st.error("無法從證交所取得資料。可能是證交所暫時限制查詢，或雲端伺服器的連線被阻擋，請稍後再試。")
         st.caption(f"錯誤訊息：{e}")
@@ -62,6 +62,7 @@ flow, latest_date, share_trend = compute_sector_flow(hist)
 sector_names = flow["類股"].tolist()
 
 st.subheader(f"資料日期：{latest_date:%Y-%m-%d}")
+st.caption(f"資料取得方式：{source}")
 top_in = flow.loc[flow["占比變化"].idxmax()]
 top_out = flow.loc[flow["占比變化"].idxmin()]
 

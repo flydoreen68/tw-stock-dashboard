@@ -1,10 +1,11 @@
 """資料取得與整理：FinMind API、Yahoo Finance、臺灣證券交易所"""
-import time
-
 import pandas as pd
 import requests
 import streamlit as st
 import yfinance as yf
+
+from utils import twse
+from utils.twse import ELECTRONICS, INST_COLUMNS
 
 FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
 
@@ -147,70 +148,87 @@ def prepare_quarterly(raw):
     return result
 
 
-# ===== 類股資金動向（資料來源：臺灣證券交易所）=====
-TWSE_SECTOR_URL = "https://www.twse.com.tw/rwd/zh/afterTrading/BFIAMU"
-
-# 證交所的「電子」和「化學生技醫療」是其他類股加總而成，要排除以免重複計算
-SECTOR_AGGREGATES = ["電子", "化學生技醫療"]
-ELECTRONICS = [
-    "半導體", "電腦及週邊設備", "光電", "通信網路",
-    "電子零組件", "電子通路", "資訊服務", "其他電子",
-]
+# ===== 臺灣證券交易所資料：優先讀每日自動更新的檔案，沒有才即時向證交所查詢 =====
+def _taipei_today():
+    return pd.Timestamp.now(tz="Asia/Taipei").normalize().tz_localize(None)
 
 
-def _fetch_sector_raw(date_str):
-    """向證交所抓某一天（YYYYMMDD）上市各類股的成交量值；非交易日回傳 None"""
-    time.sleep(1)  # 對證交所客氣一點，避免查詢太快被暫時封鎖（有快取時不會執行到這裡）
-    resp = requests.get(
-        TWSE_SECTOR_URL,
-        params={"date": date_str, "response": "json"},
-        headers={"User-Agent": "Mozilla/5.0"},
-        timeout=15,
-    )
-    data = resp.json()  # 如果被證交所擋下，回傳的不是 JSON，這裡會出錯
-    if data.get("stat") != "OK" or not data.get("data"):
-        return None
-
-    df = pd.DataFrame(data["data"], columns=data["fields"])
-    df["類股"] = df["分類指數名稱"].str.strip().str.replace("類指數", "", regex=False)
-    df["成交金額"] = pd.to_numeric(df["成交金額"].str.replace(",", ""), errors="coerce")
-    df["漲跌點數"] = pd.to_numeric(df["漲跌指數"].str.replace(",", ""), errors="coerce")
-    df = df[~df["類股"].isin(SECTOR_AGGREGATES)]
-    df["date"] = pd.to_datetime(date_str)
-    return df[["date", "類股", "成交金額", "漲跌點數"]]
+@st.cache_data(ttl=3600)
+def _read_saved(name):
+    return twse.read_saved(name)
 
 
 @st.cache_data(ttl=7 * 86400)  # 過去的資料不會變，快取 7 天
-def _fetch_sector_past(date_str):
-    return _fetch_sector_raw(date_str)
+def _fetch_past(name, date_str):
+    return twse.FETCHERS[name](date_str)
 
 
 @st.cache_data(ttl=1800)  # 今天的資料可能還沒公布，30 分鐘後再試
-def _fetch_sector_today(date_str):
-    return _fetch_sector_raw(date_str)
+def _fetch_today(name, date_str):
+    return twse.FETCHERS[name](date_str)
+
+
+def _fetch(name, day):
+    fetch = _fetch_today if day == _taipei_today() else _fetch_past
+    return fetch(name, day.strftime("%Y%m%d"))
 
 
 def load_sector_history(n_days):
-    """取得最近 n_days + 1 個交易日的類股成交資料（最新一天 + 前 n_days 天當比較基準）"""
-    today = pd.Timestamp.now(tz="Asia/Taipei").normalize().tz_localize(None)
+    """最近 n_days + 1 個交易日的類股成交資料（最新一天 + 前 n_days 天當比較基準）
+
+    回傳 (資料, 來源)，來源是「每日自動更新」或「即時查詢」
+    """
+    saved = _read_saved("sector")
+    if saved is not None:
+        dates = sorted(saved["date"].unique())
+        fresh = (_taipei_today() - pd.Timestamp(dates[-1])).days <= 4  # 太舊代表自動更新可能停了
+        if len(dates) >= n_days + 1 and fresh:
+            use = dates[-(n_days + 1):]
+            return saved[saved["date"].isin(use)].copy(), "每日自動更新"
+
+    # 沒有存檔（或不夠新）→ 一天一天即時向證交所查詢
     frames = []
-    day = today
+    day = _taipei_today()
     for _ in range(n_days * 2 + 15):  # 最多往回找這麼多天，避免無限迴圈
         if len(frames) >= n_days + 1:
             break
         if day.weekday() < 5:  # 週六、週日不開盤，直接跳過不查詢
-            date_str = day.strftime("%Y%m%d")
-            fetch = _fetch_sector_today if day == today else _fetch_sector_past
-            df = fetch(date_str)
+            df = _fetch("sector", day)
             if df is not None:
                 frames.append(df)
         day -= pd.Timedelta(days=1)
+    if not frames:
+        return None, "即時查詢"
+    return pd.concat(frames, ignore_index=True), "即時查詢"
 
+
+def _load_by_dates(name, dates):
+    """指定交易日的資料：存檔裡有就直接用，沒有的日期才即時查詢"""
+    saved = _read_saved(name)
+    frames = []
+    for day in sorted(pd.to_datetime(dates)):  # 統一轉成 Timestamp
+        if saved is not None and (saved["date"] == day).any():
+            frames.append(saved[saved["date"] == day])
+            continue
+        df = _fetch(name, day)
+        if df is not None:
+            frames.append(df)
     if not frames:
         return None
     return pd.concat(frames, ignore_index=True)
 
 
+def load_stock_history(dates):
+    """指定交易日的所有上市股票收盤行情"""
+    return _load_by_dates("stocks", dates)
+
+
+def load_inst_history(dates):
+    """指定交易日的三大法人個股買賣超（單位：股）"""
+    return _load_by_dates("inst", dates)
+
+
+# ===== 計算：類股與個股的資金流向、法人買賣超 =====
 def compute_sector_flow(hist):
     """計算各類股的成交金額占比，以及和前幾日平均相比的變化（資金流入／流出）"""
     hist = hist.copy()
@@ -231,86 +249,9 @@ def compute_sector_flow(hist):
     return flow.reset_index(), latest_date, share_trend
 
 
-# ===== 類股內的個股資金流向（資料來源：臺灣證券交易所每日收盤行情）=====
-TWSE_ALL_STOCKS_URL = "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX"
-
-
 def normalize_industry(name):
     """把不同來源的產業名稱統一，例如「水泥工業」「水泥」都變成「水泥」、「航運業」變成「航運」"""
     return str(name).replace("工業", "").rstrip("業")
-
-
-def _find_quote_table(data):
-    """在證交所回傳的多張表格中，找出「每日收盤行情」那一張（有證券代號和成交金額欄位）"""
-    for table in data.get("tables", []):
-        fields = table.get("fields", [])
-        if "證券代號" in fields and "成交金額" in fields:
-            return fields, table.get("data", [])
-    return None, None
-
-
-def _parse_sign(text):
-    """「漲跌(+/-)」欄位是 HTML，例如 <p style= color:red>+</p>，取出正負號"""
-    text = str(text)
-    if ">-<" in text or text.strip() == "-":
-        return -1
-    if ">+<" in text or text.strip() == "+":
-        return 1
-    return 0
-
-
-def _fetch_stocks_raw(date_str):
-    """向證交所抓某一天（YYYYMMDD）所有上市股票的收盤行情；非交易日回傳 None"""
-    time.sleep(1)  # 對證交所客氣一點
-    resp = requests.get(
-        TWSE_ALL_STOCKS_URL,
-        params={"date": date_str, "type": "ALLBUT0999", "response": "json"},
-        headers={"User-Agent": "Mozilla/5.0"},
-        timeout=30,
-    )
-    data = resp.json()
-    if data.get("stat") != "OK":
-        return None
-    fields, rows = _find_quote_table(data)
-    if not rows:
-        return None
-
-    df = pd.DataFrame(rows, columns=fields)
-    out = pd.DataFrame({
-        "代號": df["證券代號"].str.strip(),
-        "名稱": df["證券名稱"].str.strip(),
-        "成交金額": pd.to_numeric(df["成交金額"].str.replace(",", ""), errors="coerce"),
-        "收盤價": pd.to_numeric(df["收盤價"].str.replace(",", ""), errors="coerce"),
-    })
-    sign = df["漲跌(+/-)"].map(_parse_sign) if "漲跌(+/-)" in df.columns else 0
-    diff = pd.to_numeric(df["漲跌價差"].str.replace(",", ""), errors="coerce")
-    out["漲跌"] = sign * diff
-    out["date"] = pd.to_datetime(date_str)
-    return out
-
-
-@st.cache_data(ttl=7 * 86400)
-def _fetch_stocks_past(date_str):
-    return _fetch_stocks_raw(date_str)
-
-
-@st.cache_data(ttl=1800)
-def _fetch_stocks_today(date_str):
-    return _fetch_stocks_raw(date_str)
-
-
-def load_stock_history(dates):
-    """依照類股資料已經找到的交易日，抓同樣日期的個股收盤行情"""
-    today = pd.Timestamp.now(tz="Asia/Taipei").normalize().tz_localize(None)
-    frames = []
-    for day in sorted(pd.to_datetime(dates)):  # 統一轉成 Timestamp，才能用 strftime
-        fetch = _fetch_stocks_today if day == today else _fetch_stocks_past
-        df = fetch(day.strftime("%Y%m%d"))
-        if df is not None:
-            frames.append(df)
-    if not frames:
-        return None
-    return pd.concat(frames, ignore_index=True)
 
 
 @st.cache_data(ttl=86400)
@@ -351,68 +292,6 @@ def attach_sector(df, industry_map, sector_names):
     df = df.merge(mapping, on="代號", how="inner")
     df["類股"] = df["產業"].map(display)
     return df
-
-
-# ===== 三大法人類股買賣超（資料來源：臺灣證券交易所 三大法人買賣超日報）=====
-TWSE_INST_URL = "https://www.twse.com.tw/rwd/zh/fund/T86"
-
-# 證交所的欄位名稱 → 合併成三大法人（外資包含外資自營商）
-INST_COLUMNS = {
-    "外資": ["外陸資買賣超股數(不含外資自營商)", "外資自營商買賣超股數"],
-    "投信": ["投信買賣超股數"],
-    "自營商": ["自營商買賣超股數"],
-}
-
-
-def _fetch_inst_raw(date_str):
-    """向證交所抓某一天所有上市股票的三大法人買賣超（單位：股）；尚未公布或非交易日回傳 None"""
-    time.sleep(1)  # 對證交所客氣一點
-    resp = requests.get(
-        TWSE_INST_URL,
-        params={"date": date_str, "selectType": "ALLBUT0999", "response": "json"},
-        headers={"User-Agent": "Mozilla/5.0"},
-        timeout=30,
-    )
-    data = resp.json()
-    if data.get("stat") != "OK" or not data.get("data"):
-        return None
-
-    df = pd.DataFrame(data["data"], columns=data["fields"])
-    out = pd.DataFrame({"代號": df["證券代號"].str.strip()})
-    for group, cols in INST_COLUMNS.items():
-        found = [c for c in cols if c in df.columns]
-        if not found:
-            raise ValueError(f"證交所法人資料找不到「{cols[0]}」欄位，格式可能已改變")
-        total = 0
-        for c in found:
-            total = total + pd.to_numeric(df[c].str.replace(",", ""), errors="coerce").fillna(0)
-        out[group] = total
-    out["date"] = pd.to_datetime(date_str)
-    return out
-
-
-@st.cache_data(ttl=7 * 86400)
-def _fetch_inst_past(date_str):
-    return _fetch_inst_raw(date_str)
-
-
-@st.cache_data(ttl=1800)  # 法人資料約下午 3 點後才陸續公布，30 分鐘後再試
-def _fetch_inst_today(date_str):
-    return _fetch_inst_raw(date_str)
-
-
-def load_inst_history(dates):
-    """抓指定交易日的三大法人個股買賣超"""
-    today = pd.Timestamp.now(tz="Asia/Taipei").normalize().tz_localize(None)
-    frames = []
-    for day in sorted(pd.to_datetime(dates)):  # 統一轉成 Timestamp，才能用 strftime
-        fetch = _fetch_inst_today if day == today else _fetch_inst_past
-        df = fetch(day.strftime("%Y%m%d"))
-        if df is not None:
-            frames.append(df)
-    if not frames:
-        return None
-    return pd.concat(frames, ignore_index=True)
 
 
 def compute_inst_by_stock(inst_hist, stock_hist, industry_map, sector_names):
