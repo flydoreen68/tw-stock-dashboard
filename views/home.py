@@ -1,0 +1,36 @@
+"""首頁：平台介紹與功能入口"""
+import streamlit as st
+
+st.title("📈 台股分析平台")
+st.caption("本平台僅供學習與資料分析參考，不構成任何投資建議。")
+
+st.markdown(
+    "整合**技術面、籌碼面、基本面**資料的台股分析工具，"
+    "以 Python + Streamlit 開發。從左側選單或下方入口進入各功能頁面。"
+)
+
+col1, col2 = st.columns(2)
+
+with col1:
+    with st.container(border=True):
+        st.subheader("📈 個股分析")
+        st.markdown(
+            "- 用代號或名稱關鍵字搜尋股票\n"
+            "- K 線圖、均線、成交量\n"
+            "- 三大法人買賣超\n"
+            "- 月營收、EPS、毛利率"
+        )
+        st.page_link("views/stock.py", label="前往個股分析", icon="➡️")
+
+with col2:
+    with st.container(border=True):
+        st.subheader("🔥 類股資金動向")
+        st.markdown(
+            "- 各產業成交金額占比\n"
+            "- 類股漲跌熱力圖\n"
+            "- 三大法人產業買賣超"
+        )
+        st.info("開發中，敬請期待！")
+
+st.divider()
+st.markdown("**資料來源**：Yahoo Finance（股價）、FinMind（股票清單、三大法人、月營收、財報）")
