@@ -1,4 +1,6 @@
-"""資料取得與整理：FinMind API、Yahoo Finance"""
+"""資料取得與整理：FinMind API、Yahoo Finance、臺灣證券交易所"""
+import time
+
 import pandas as pd
 import requests
 import streamlit as st
@@ -130,3 +132,87 @@ def prepare_quarterly(raw):
     dates_q = pd.to_datetime(result.index)
     result.index = [f"{d.year}Q{(d.month - 1) // 3 + 1}" for d in dates_q]
     return result
+
+
+# ===== 類股資金動向（資料來源：臺灣證券交易所）=====
+TWSE_SECTOR_URL = "https://www.twse.com.tw/rwd/zh/afterTrading/BFIAMU"
+
+# 證交所的「電子」和「化學生技醫療」是其他類股加總而成，要排除以免重複計算
+SECTOR_AGGREGATES = ["電子", "化學生技醫療"]
+ELECTRONICS = [
+    "半導體", "電腦及週邊設備", "光電", "通信網路",
+    "電子零組件", "電子通路", "資訊服務", "其他電子",
+]
+
+
+def _fetch_sector_raw(date_str):
+    """向證交所抓某一天（YYYYMMDD）上市各類股的成交量值；非交易日回傳 None"""
+    time.sleep(1)  # 對證交所客氣一點，避免查詢太快被暫時封鎖（有快取時不會執行到這裡）
+    resp = requests.get(
+        TWSE_SECTOR_URL,
+        params={"date": date_str, "response": "json"},
+        headers={"User-Agent": "Mozilla/5.0"},
+        timeout=15,
+    )
+    data = resp.json()  # 如果被證交所擋下，回傳的不是 JSON，這裡會出錯
+    if data.get("stat") != "OK" or not data.get("data"):
+        return None
+
+    df = pd.DataFrame(data["data"], columns=data["fields"])
+    df["類股"] = df["分類指數名稱"].str.strip().str.replace("類指數", "", regex=False)
+    df["成交金額"] = pd.to_numeric(df["成交金額"].str.replace(",", ""), errors="coerce")
+    df["漲跌點數"] = pd.to_numeric(df["漲跌指數"].str.replace(",", ""), errors="coerce")
+    df = df[~df["類股"].isin(SECTOR_AGGREGATES)]
+    df["date"] = pd.to_datetime(date_str)
+    return df[["date", "類股", "成交金額", "漲跌點數"]]
+
+
+@st.cache_data(ttl=7 * 86400)  # 過去的資料不會變，快取 7 天
+def _fetch_sector_past(date_str):
+    return _fetch_sector_raw(date_str)
+
+
+@st.cache_data(ttl=1800)  # 今天的資料可能還沒公布，30 分鐘後再試
+def _fetch_sector_today(date_str):
+    return _fetch_sector_raw(date_str)
+
+
+def load_sector_history(n_days):
+    """取得最近 n_days + 1 個交易日的類股成交資料（最新一天 + 前 n_days 天當比較基準）"""
+    today = pd.Timestamp.now(tz="Asia/Taipei").normalize().tz_localize(None)
+    frames = []
+    day = today
+    for _ in range(n_days * 2 + 15):  # 最多往回找這麼多天，避免無限迴圈
+        if len(frames) >= n_days + 1:
+            break
+        if day.weekday() < 5:  # 週六、週日不開盤，直接跳過不查詢
+            date_str = day.strftime("%Y%m%d")
+            fetch = _fetch_sector_today if day == today else _fetch_sector_past
+            df = fetch(date_str)
+            if df is not None:
+                frames.append(df)
+        day -= pd.Timedelta(days=1)
+
+    if not frames:
+        return None
+    return pd.concat(frames, ignore_index=True)
+
+
+def compute_sector_flow(hist):
+    """計算各類股的成交金額占比，以及和前幾日平均相比的變化（資金流入／流出）"""
+    hist = hist.copy()
+    daily_total = hist.groupby("date")["成交金額"].transform("sum")
+    hist["占比"] = hist["成交金額"] / daily_total * 100
+
+    latest_date = hist["date"].max()
+    latest = hist[hist["date"] == latest_date].set_index("類股")
+    past = hist[hist["date"] < latest_date]
+
+    flow = latest[["成交金額", "漲跌點數", "占比"]].copy()
+    flow["平均占比"] = past.groupby("類股")["占比"].mean()
+    flow["占比變化"] = flow["占比"] - flow["平均占比"]  # 正數＝資金相對流入
+    flow["成交金額(億)"] = flow["成交金額"] / 1e8
+    flow["族群"] = ["電子" if s in ELECTRONICS else "傳產與金融" for s in flow.index]
+
+    share_trend = hist.pivot_table(index="date", columns="類股", values="占比")
+    return flow.reset_index(), latest_date, share_trend

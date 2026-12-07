@@ -1,4 +1,5 @@
 """圖表：所有 Plotly 圖表都在這裡產生，頁面只負責排版"""
+import plotly.express as px
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
@@ -110,5 +111,64 @@ def margin_chart(q):
         )
     )
     fig.update_layout(height=350, margin=dict(l=10, r=10, t=20, b=10))
+    fig.update_xaxes(type="category")
+    return fig
+
+
+# ===== 類股資金動向 =====
+FLOW_SCALE = [[0, "#1a9850"], [0.5, "#eeeeee"], [1, "#d73027"]]  # 綠（流出）→ 灰 → 紅（流入）
+
+
+def sector_treemap(flow):
+    """類股熱力圖：方塊大小＝成交金額，顏色＝資金流入／流出"""
+    limit = max(abs(flow["占比變化"].min()), abs(flow["占比變化"].max()))
+    fig = px.treemap(
+        flow,
+        path=[px.Constant("上市類股"), "族群", "類股"],
+        values="成交金額(億)",
+        color="占比變化",
+        color_continuous_scale=FLOW_SCALE,
+        range_color=[-limit, limit],  # 讓 0 剛好在中間的灰色
+        hover_data={"占比": ":.2f", "占比變化": ":+.2f", "成交金額(億)": ":,.0f"},
+    )
+    fig.update_traces(textinfo="label+value", texttemplate="%{label}<br>%{value:,.0f} 億")
+    fig.update_layout(
+        height=520,
+        margin=dict(l=10, r=10, t=30, b=10),
+        coloraxis_colorbar=dict(title="占比變化<br>（百分點）"),
+    )
+    return fig
+
+
+def sector_flow_bar(flow):
+    """各類股資金流入／流出排行"""
+    data = flow.sort_values("占比變化")
+    fig = go.Figure(
+        go.Bar(
+            x=data["占比變化"], y=data["類股"], orientation="h",
+            marker_color=[UP_COLOR if v >= 0 else DOWN_COLOR for v in data["占比變化"]],
+            text=data["占比變化"].map(lambda v: f"{v:+.2f}"), textposition="outside",
+        )
+    )
+    fig.update_layout(
+        height=max(400, 22 * len(data)),
+        margin=dict(l=10, r=40, t=20, b=10),
+        xaxis_title="占比變化（百分點）",
+    )
+    return fig
+
+
+def sector_share_trend(share_trend, sectors):
+    """選定類股的成交金額占比走勢"""
+    fig = go.Figure()
+    dates = share_trend.index.strftime("%m-%d")
+    for s in sectors:
+        fig.add_trace(go.Scatter(x=dates, y=share_trend[s], name=s, mode="lines+markers"))
+    fig.update_layout(
+        height=380, hovermode="x unified",
+        legend=dict(orientation="h", y=1.12, x=0),
+        margin=dict(l=10, r=10, t=40, b=10),
+        yaxis_title="成交金額占比（%）",
+    )
     fig.update_xaxes(type="category")
     return fig
