@@ -4,6 +4,10 @@
 # API 金鑰（絕對不能上傳！）
 .streamlit/
 
+
 # Python 自動產生的暫存檔
 __pycache__/
 *.pyc
+
+# spec系統說明書
+spec/
