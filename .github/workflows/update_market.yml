@@ -1,0 +1,41 @@
+name: 每日更新盤勢指標
+
+on:
+  schedule:
+    - cron: "0 11 * * 1-5"  # 週一到週五 UTC 11:00 = 台灣時間 19:00（期貨法人、融資資料公布後）
+  workflow_dispatch:        # 也可以在 GitHub 網頁上手動執行
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-market  # 避免同時執行兩次
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安裝套件
+        run: pip install pandas requests yfinance pyyaml
+
+      - name: 抓取盤勢指標
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+        run: python scripts/update_market.py
+
+      - name: 把新資料存回 GitHub
+        if: success() || failure()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/market.csv data/business_light.csv 2>/dev/null || true
+          git diff --cached --quiet && echo "沒有新資料，不用存檔" && exit 0
+          git commit -m "自動更新盤勢指標 $(TZ=Asia/Taipei date +%Y-%m-%d)"
+          git pull --rebase
+          git push
