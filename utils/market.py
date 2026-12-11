@@ -170,6 +170,14 @@ class Fetcher:
         return -both["inst"] / both["oi"] * 100
 
     def pc_ratio(self, start, end):
+        """選擇權賣權／買權未平倉比（%）：先試期交所，失敗改用 FinMind 台指選擇權每日資料自己算"""
+        try:
+            return self._pc_ratio_taifex(start, end)
+        except Exception as e:
+            print(f"    期交所查詢失敗（{type(e).__name__}: {e}），改用 FinMind 計算")
+            return self._pc_ratio_finmind(start, end)
+
+    def _pc_ratio_taifex(self, start, end):
         """期交所一次最多查一個月，分段查詢"""
         parts = []
         d0 = datetime.strptime(start, "%Y-%m-%d")
@@ -178,7 +186,10 @@ class Fetcher:
             e = min(d0 + timedelta(days=30), d1)
             resp = self.session.post(PC_RATIO_URL, timeout=30, data={
                 "queryStartDate": d0.strftime("%Y/%m/%d"), "queryEndDate": e.strftime("%Y/%m/%d")})
-            df = pd.read_csv(io.StringIO(resp.content.decode("cp950", errors="ignore")))
+            text = resp.content.decode("cp950", errors="ignore")
+            if resp.status_code != 200 or "未平倉" not in text[:300]:
+                raise RuntimeError(f"HTTP {resp.status_code}，回傳內容開頭：{text[:80]!r}")
+            df = pd.read_csv(io.StringIO(text))
             df.columns = [c.strip() for c in df.columns]
             col = [c for c in df.columns if "未平倉" in c and "比" in c][0]
             parts.append(pd.Series(pd.to_numeric(df[col], errors="coerce").values,
@@ -186,6 +197,25 @@ class Fetcher:
             d0 = e + timedelta(days=1)
             time.sleep(1.5)
         return pd.concat(parts).sort_index()
+
+    def _pc_ratio_finmind(self, start, end):
+        """台指選擇權（TXO）所有履約價的賣權未平倉 ÷ 買權未平倉 × 100，每月分段查詢"""
+        parts = []
+        d0 = datetime.strptime(start, "%Y-%m-%d")
+        d1 = datetime.strptime(end, "%Y-%m-%d")
+        while d0 <= d1:
+            e = min(d0 + timedelta(days=30), d1)
+            df = self.finmind("TaiwanOptionDaily", d0.strftime("%Y-%m-%d"), e.strftime("%Y-%m-%d"), "TXO")
+            if not df.empty:
+                if "trading_session" in df.columns:
+                    df = df[df["trading_session"] == "position"]
+                side = df["call_put"].astype(str).str.lower().map(
+                    lambda v: "put" if ("put" in v or "賣" in v) else "call")
+                oi = pd.to_numeric(df["open_interest"], errors="coerce")
+                t = oi.groupby([pd.to_datetime(df["date"]), side]).sum().unstack()
+                parts.append(t["put"] / t["call"] * 100)
+            d0 = e + timedelta(days=1)
+        return pd.concat(parts).sort_index().dropna()
 
     def business_light(self, start, end):
         df = self.finmind("TaiwanBusinessIndicator", start, end)
@@ -201,26 +231,35 @@ def update_history(cfg, token=""):
     """抓新資料、和舊資料合併後存檔；回傳 (每日資料, 錯誤清單)"""
     old = read_history()
     today = _taipei_today()
-    if old is not None:
-        start = old.index.max() - timedelta(days=15)  # 多抓幾天，補上前幾天晚公布的資料
-    else:
-        start = today - timedelta(days=int(cfg["資料"]["首次回補天數"]))
-    start, end = start.strftime("%Y-%m-%d"), today.strftime("%Y-%m-%d")
+    full_start = (today - timedelta(days=int(cfg["資料"]["首次回補天數"]))).strftime("%Y-%m-%d")
+    recent_start = (old.index.max() - timedelta(days=15)).strftime("%Y-%m-%d") if old is not None else full_start
+    end = today.strftime("%Y-%m-%d")
     yahoo_end = (today + timedelta(days=1)).strftime("%Y-%m-%d")
-    print(f"抓取 {start} ～ {end}")
 
+    def start_for(col):
+        """已經有足夠歷史的指標只補最近 15 天（補上晚公布的資料）；新指標或資料太少的，從頭回補"""
+        if old is not None and col in old and old[col].notna().sum() >= 200:
+            return recent_start
+        return full_start
+
+    print(f"抓取到 {end}（已有資料的指標從 {recent_start} 開始補，新指標從 {full_start} 回補）")
     f = Fetcher(token)
-    cols = {
-        "加權指數": f.safe("加權指數", f.yahoo_close, "^TWII", start, yahoo_end),
-        "費半": f.safe("費城半導體", f.yahoo_close, "^SOX", start, yahoo_end),
-        "美國VIX": f.safe("美國 VIX", f.yahoo_close, "^VIX", start, yahoo_end),
-        "美元台幣": f.safe("美元／台幣", f.usd_twd, start, end),
-        "外資買賣超_億": f.safe("外資現貨買賣超", f.foreign_net, start, end),
-        "融資餘額_億": f.safe("融資餘額", f.margin_balance, start, end),
-        "外資台指期淨未平倉_口": f.safe("外資台指期未平倉", f.foreign_tx_oi, start, end),
-        "散戶小台多空比_百分比": f.safe("散戶小台多空比", f.retail_mtx_ratio, start, end),
-        "PC未平倉比_百分比": f.safe("選擇權 P/C 比", f.pc_ratio, start, end),
-    }
+    jobs = [
+        ("加權指數", "加權指數", f.yahoo_close, "^TWII"),
+        ("費半", "費城半導體", f.yahoo_close, "^SOX"),
+        ("美國VIX", "美國 VIX", f.yahoo_close, "^VIX"),
+        ("美元台幣", "美元／台幣", f.usd_twd, None),
+        ("外資買賣超_億", "外資現貨買賣超", f.foreign_net, None),
+        ("融資餘額_億", "融資餘額", f.margin_balance, None),
+        ("外資台指期淨未平倉_口", "外資台指期未平倉", f.foreign_tx_oi, None),
+        ("散戶小台多空比_百分比", "散戶小台多空比", f.retail_mtx_ratio, None),
+        ("PC未平倉比_百分比", "選擇權 P/C 比", f.pc_ratio, None),
+    ]
+    cols = {}
+    for col, name, fn, ticker in jobs:
+        start = start_for(col)
+        args = (ticker, start, yahoo_end) if ticker else (start, end)
+        cols[col] = f.safe(name, fn, *args)
     got = {k: v for k, v in cols.items() if v is not None}
     if got:
         new = pd.concat(got, axis=1)
@@ -228,8 +267,10 @@ def update_history(cfg, token=""):
         for col in ("費半", "美國VIX", "美元台幣"):  # 台股開盤、美股休市的日子沿用前一筆
             if col in new:
                 new[col] = new[col].ffill()
-        if "加權指數" in new:
-            new = new[new["加權指數"].notna()]  # 只保留台股交易日
+        trade_days = new["加權指數"].dropna().index if "加權指數" in new else new.index
+        if old is not None and "加權指數" in old:
+            trade_days = trade_days.union(old["加權指數"].dropna().index)
+        new = new[new.index.isin(trade_days)]  # 只保留台股交易日
         hist = new.combine_first(old) if old is not None else new
         hist = hist[~hist.index.duplicated(keep="last")].sort_index()
         DATA_DIR.mkdir(exist_ok=True)

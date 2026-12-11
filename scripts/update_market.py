@@ -19,8 +19,10 @@ def main():
     if hist is not None:
         sig = market.compute_signals(hist, cfg)
         print(f"\n資料日期 {hist.index.max():%Y-%m-%d}：盤勢分數 {sig['score']} / 6，持股上限 {sig['cap']}%")
-    # 景氣燈號常常抓不到（可以手動填），不算失敗；其他指標失敗就讓 GitHub Actions 顯示紅色叉叉
-    real_errors = [e for e in errors if not e.startswith("景氣燈號")]
+    # 輔助指標抓不到不算失敗（景氣燈號可以手動填、P/C 比只影響貪婪恐慌指數）；
+    # 主要指標失敗才讓 GitHub Actions 顯示紅色叉叉
+    optional = ("景氣燈號", "選擇權 P/C 比")
+    real_errors = [e for e in errors if not e.startswith(optional)]
     sys.exit(1 if real_errors or hist is None else 0)
 
 
