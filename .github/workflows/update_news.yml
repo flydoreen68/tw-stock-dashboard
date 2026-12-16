@@ -1,0 +1,41 @@
+name: 每日更新重點新聞
+
+on:
+  schedule:
+    - cron: "30 23 * * *"  # 每天 UTC 23:30 = 台灣時間隔天早上 07:30（含週末，加密貨幣不休市）
+  workflow_dispatch:       # 也可以在 GitHub 網頁上手動執行
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-news  # 避免同時執行兩次
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: 安裝套件
+        run: pip install pandas requests beautifulsoup4 deep-translator
+
+      - name: 抓取新聞並請 AI 整理重點
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python scripts/update_news.py
+
+      - name: 把新資料存回 GitHub
+        if: success() || failure()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/news*.csv  # news.csv、news_status.csv、news_summary.csv
+          git diff --cached --quiet && echo "沒有新資料，不用存檔" && exit 0
+          git commit -m "自動更新重點新聞 $(TZ=Asia/Taipei date +%Y-%m-%d)"
+          git pull --rebase
+          git push

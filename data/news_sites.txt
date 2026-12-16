@@ -1,0 +1,31 @@
+# 新聞來源清單（給 scripts/update_news.py 使用）
+# 格式：網站名稱 | 網址
+# 一行一個網站；開頭是 # 的行會被略過（可以用來暫時停用某個網站）
+#
+# 建議放「新聞列表頁」，也就是一頁裡有很多則新聞標題的頁面。
+# 每日重點新聞頁最下面的「各網站抓取狀況」會顯示每個網站抓到幾則連結：
+# 連結數是 0，通常代表網站用 JavaScript 動態載入、或擋掉了程式的請求，先在前面加 # 停用即可。
+
+# ===== 台股：國內 =====
+Yahoo股市-台股新聞 | https://tw.stock.yahoo.com/news/
+Yahoo股市-台股盤勢 | https://tw.stock.yahoo.com/tw-market
+鉅亨網-台股 | https://news.cnyes.com/news/cat/tw_stock
+經濟日報-證券 | https://money.udn.com/money/cate/5590
+工商時報-證券 | https://www.ctee.com.tw/stock
+自由財經-證券 | https://ec.ltn.com.tw/list/securities
+中央社-產經 | https://www.cna.com.tw/list/aie.aspx
+MoneyDJ-即時新聞 | https://www.moneydj.com/kmdj/news/newsreallist.aspx?a=mb010000
+
+# ===== 台股：國外（英文，會自動翻成中文）=====
+Focus Taiwan-Business | https://focustaiwan.tw/business
+Taipei Times-Business | https://www.taipeitimes.com/News/biz
+
+# ===== 貴金屬 =====
+鉅亨網-黃金 | https://news.cnyes.com/news/cat/precious_metals
+Kitco-News | https://www.kitco.com/news/
+BullionVault-Gold News | https://www.bullionvault.com/gold-news
+# FXStreet-Gold | https://www.fxstreet.com/news/latest/asset?dFR[Category][0]=News&dFR[Tags][0]=Gold
+
+# ===== 加密貨幣（候選，確認可用後拿掉 #）=====
+# CoinDesk | https://www.coindesk.com/
+# Cointelegraph | https://cointelegraph.com/
